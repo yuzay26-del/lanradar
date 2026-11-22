@@ -21,6 +21,11 @@ Hepsi aynı `lanradar.py` dosyasını kullanır ve yalnızca Python'un standart 
 - **Harita:** her tarama, yapıldığı yerin konumuyla kaydedilir.
   - Ağlar haritada Wi-Fi adlarıyla görünür; tıklayınca bilgi kartı açılır (adres, cihazlar, tarama geçmişi, yol tarifi).
   - Konum dört yoldan gelebilir: telefonun GPS'i, tarayıcı, Termux:API veya Telegram'a gönderilen konum. Elle de düzeltilebilir.
+- **Açılış taraması (Android):** uygulama her açıldığında (5 dakikada en fazla bir kez) telefonun konumu alınır,
+  çevredeki Wi-Fi ağları taranır ve bağlı ağdaki cihazlar taranır; hepsi haritaya işlenir.
+  - Haritadaki **📶 Çevre Wi-Fi** katmanında ağ adı, sinyal gücü, şifreleme (açık/WEP/WPA/WPA2/WPA3), bant/kanal ve üretici görünür.
+  - Erişim noktasının yeri yaklaşıktır: sinyalin en güçlü alındığı noktanın yakını.
+  - Termux'ta aynı tarama `termux-wifi-scaninfo` ile her taramada yapılır. Telegram'da: `/wifi`
 - **Uzaktan erişim:** Cloudflare Quick Tunnel her açılışta başlar, düşerse yeniden kurulur ve yeni link Telegram'a gider.
   Linksiz girişte panel anahtarı istenir.
 - **Web terminali:** xterm.js ile; panel anahtarından ayrı bir şifreyle korunur.

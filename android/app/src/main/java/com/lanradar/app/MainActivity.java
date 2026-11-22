@@ -64,6 +64,24 @@ public class MainActivity extends Activity {
         }
     };
 
+    private static final long OPEN_SCAN_GAP_MS = 5 * 60_000L;
+    private static long lastOpenScan = 0;          // süreç boyunca: kısa ara geçişlerde tekrar taramaz
+    private volatile boolean serverReady;
+
+    /** Uygulama her açıldığında: çevredeki Wi-Fi ağları + bağlı ağın cihaz taraması, konumla haritaya. */
+    private void openingScan(boolean force) {
+        if (!serverReady) return;
+        long now = System.currentTimeMillis();
+        if (!force && now - lastOpenScan < OPEN_SCAN_GAP_MS) return;
+        lastOpenScan = now;
+        final int port = serverPort();
+        final String token = Prefs.token(this);
+        new Thread(() -> {
+            String msg = DeviceContext.openingScan(getApplicationContext(), port, token);
+            ui.post(() -> Toast.makeText(this, msg, Toast.LENGTH_LONG).show());
+        }, "lanradar-open-scan").start();
+    }
+
     private void pushContext(long freshWaitMs) {
         final int port = serverPort();
         final String token = Prefs.token(this);
@@ -76,8 +94,9 @@ public class MainActivity extends Activity {
         Prefs.setFlag(this, "loc_asked");
         new AlertDialog.Builder(this)
                 .setTitle("📍 Konum izni")
-                .setMessage("LAN Radar, tarama yaptığınız yeri ve Wi-Fi ağının adını kaydedip haritada gösterir. "
-                        + "Android, Wi-Fi adını okumak için de konum izni ister.\n\n"
+                .setMessage("LAN Radar, uygulama her açıldığında bulunduğunuz yeri, bağlı olduğunuz ağı ve "
+                        + "çevredeki Wi-Fi ağlarını tarayıp haritada gösterir. Android, Wi-Fi adlarını okumak ve "
+                        + "çevredeki ağları taramak için de konum izni ister.\n\n"
                         + "Konum yalnızca bu telefonda saklanır. Adres bulma açıksa koordinat OpenStreetMap'e "
                         + "gönderilir (Ayarlar'dan kapatılabilir).")
                 .setPositiveButton("İzin ver", (d, w) -> requestPermissions(new String[]{
@@ -95,7 +114,7 @@ public class MainActivity extends Activity {
                 pendingGeo.invoke(pendingGeoOrigin, ok, false);
                 pendingGeo = null;
             }
-            if (ok) pushContext(10000);
+            if (ok) openingScan(true);         // izin yeni verildi: Wi-Fi ağlarını hemen tara
         }
     }
 
@@ -104,7 +123,8 @@ public class MainActivity extends Activity {
         super.onResume();
         resumed = true;
         ui.removeCallbacks(pushTask);
-        ui.postDelayed(pushTask, 3000);
+        ui.postDelayed(pushTask, PUSH_EVERY_MS);
+        openingScan(false);
     }
 
     @Override
@@ -250,8 +270,11 @@ public class MainActivity extends Activity {
                     if (c.getResponseCode() == 200) {
                         c.disconnect();
                         String url = "http://127.0.0.1:" + port + "/?token=" + Prefs.token(this);
-                        ui.post(() -> { if (gen == waitGen) web.loadUrl(url); });
-                        pushContext(8000);           // sunucu hazır: ilk taramaya konum yetişsin
+                        ui.post(() -> {
+                            if (gen == waitGen) web.loadUrl(url);
+                            serverReady = true;
+                            if (resumed) openingScan(false);   // sunucu hazır: açılış taraması
+                        });
                         return;
                     }
                     c.disconnect();

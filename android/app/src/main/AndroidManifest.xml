@@ -14,6 +14,8 @@
     <!-- Tarama yapılan yerin konumu ve Wi-Fi adı (Android 8.1+ SSID için konum izni ister) -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <!-- Çevredeki Wi-Fi ağlarını taramak için (uygulama her açıldığında) -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <uses-feature android:name="android.hardware.location" android:required="false" />
     <uses-feature android:name="android.hardware.location.gps" android:required="false" />
     <uses-feature android:name="android.hardware.wifi" android:required="false" />

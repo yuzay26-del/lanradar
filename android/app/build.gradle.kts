@@ -18,8 +18,8 @@ android {
         applicationId = "com.lanradar.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 40
-        versionName = "3.2.0"
+        versionCode = 41
+        versionName = "3.3.0"
     }
 
     // Her işlemci mimarisi için ayrı, küçük APK (Chaquopy'nin önerdiği yöntem)

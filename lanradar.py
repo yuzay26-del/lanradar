@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""🛰️ LAN Radar 3.2 — Web-First, Zero-Subprocess Asyncio, Termux & Masaüstü Uyumlu.
+"""🛰️ LAN Radar 3.3 — Web-First, Zero-Subprocess Asyncio, Termux & Masaüstü Uyumlu.
 
 Özellikler:
 - Tek komutla (`lanradar`) doğrudan Web Panosu + Arka Plan Servisi başlatma
@@ -56,7 +56,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
-__version__ = "3.2.0"
+__version__ = "3.3.0"
 IN_TERMUX = "com.termux" in os.environ.get("PREFIX", "") or "TERMUX_VERSION" in os.environ
 IN_ANDROID_APP = os.environ.get("LANRADAR_ANDROID") == "1"
 # Veri klasörü: Android uygulamasında uygulamanın kendi dizini, diğerlerinde ~/.lanradar
@@ -257,6 +257,11 @@ class Store:
             lat REAL, lng REAL, acc REAL, loc_src TEXT DEFAULT '', loc_ts REAL, address TEXT DEFAULT '',
             first_seen REAL, last_seen REAL, scan_count INTEGER DEFAULT 0, last_up INTEGER DEFAULT 0);
         CREATE TABLE IF NOT EXISTS geocache(key TEXT PRIMARY KEY, address TEXT, ts REAL);
+        CREATE TABLE IF NOT EXISTS aps(
+            bssid TEXT PRIMARY KEY, ssid TEXT DEFAULT '', security TEXT DEFAULT '', freq INTEGER,
+            channel INTEGER, width INTEGER, best_level INTEGER, lat REAL, lng REAL, acc REAL,
+            first_seen REAL, last_seen REAL, last_level INTEGER, seen_count INTEGER DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS wifi_scans(ts REAL, lat REAL, lng REAL, acc REAL, count INTEGER, src TEXT);
         """)
         for table, col, decl in (("devices", "banners", "TEXT DEFAULT '{}'"),
                                  ("devices", "notes", "TEXT DEFAULT ''"),
@@ -439,6 +444,50 @@ class Store:
             return [dict(r) for r in self.db.execute(
                 "SELECT ts, hosts_up, network_id, lat, lng, acc FROM scans WHERE lat IS NOT NULL "
                 "ORDER BY ts DESC LIMIT ?", (limit,))]
+
+    # ── Çevredeki Wi-Fi ağları (erişim noktaları) ─────────────────────────
+    def record_aps(self, aps: list[dict], loc: dict | None, src: str) -> dict:
+        """Bir Wi-Fi taramasının sonuçlarını kaydeder. Erişim noktasının konumu, sinyalin en
+        güçlü alındığı yerdir (yaklaşık; telefon o sırada neredeyse modem oraya yakındır)."""
+        now = time.time()
+        new = 0
+        with self.lock:
+            for a in aps:
+                b = a["bssid"]
+                row = self.db.execute("SELECT best_level, lat FROM aps WHERE bssid=?", (b,)).fetchone()
+                lvl = a.get("level")
+                if row is None:
+                    new += 1
+                    self.db.execute(
+                        "INSERT INTO aps(bssid, ssid, security, freq, channel, width, best_level, lat, lng, acc, "
+                        "first_seen, last_seen, last_level, seen_count) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,1)",
+                        (b, a["ssid"], a["security"], a.get("freq"), a.get("channel"), a.get("width"), lvl,
+                         loc and loc["lat"], loc and loc["lng"], loc and loc.get("acc"), now, now, lvl))
+                    continue
+                better = loc is not None and (row["lat"] is None or (lvl is not None and
+                                                                     (row["best_level"] is None or lvl > row["best_level"])))
+                self.db.execute(
+                    "UPDATE aps SET ssid=CASE WHEN ?<>'' THEN ? ELSE ssid END, security=?, freq=?, channel=?, width=?, "
+                    "last_seen=?, last_level=?, seen_count=seen_count+1 WHERE bssid=?",
+                    (a["ssid"], a["ssid"], a["security"], a.get("freq"), a.get("channel"), a.get("width"),
+                     now, lvl, b))
+                if better:
+                    self.db.execute("UPDATE aps SET best_level=?, lat=?, lng=?, acc=? WHERE bssid=?",
+                                    (lvl, loc["lat"], loc["lng"], loc.get("acc"), b))
+            self.db.execute("INSERT INTO wifi_scans VALUES(?,?,?,?,?,?)",
+                            (now, loc and loc["lat"], loc and loc["lng"], loc and loc.get("acc"), len(aps), src))
+            self.db.commit()
+        return {"count": len(aps), "new": new, "ts": now}
+
+    def aps(self, limit: int = 3000) -> list[dict]:
+        with self.lock:
+            return [dict(r) for r in self.db.execute(
+                "SELECT * FROM aps ORDER BY last_seen DESC LIMIT ?", (limit,))]
+
+    def last_wifi_scan(self) -> dict | None:
+        with self.lock:
+            r = self.db.execute("SELECT * FROM wifi_scans ORDER BY ts DESC LIMIT 1").fetchone()
+        return dict(r) if r else None
 
     def geocache_get(self, key: str) -> str | None:
         with self.lock:
@@ -1105,7 +1154,7 @@ def _termux_json(cmd: list[str], timeout: float) -> dict | None:
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
 
-def termux_probe(on_location=None):
+def termux_probe(on_location=None, on_aps=None):
     """Termux:API kuruluysa Wi-Fi adını ve konumu okur (arka planda; taramayı bekletmez).
     Gerekenler: 'pkg install termux-api' + Termux:API uygulaması + konum izni."""
     if not IN_TERMUX or IN_ANDROID_APP:
@@ -1119,7 +1168,82 @@ def termux_probe(on_location=None):
         if loc and set_device_context(lat=loc.get("latitude"), lng=loc.get("longitude"),
                                       acc=loc.get("accuracy"), src="termux") and on_location:
             on_location()
+        if on_aps:
+            aps = termux_wifi_scan()             # çevredeki Wi-Fi ağları (konumdan sonra: konum taze olsun)
+            if aps:
+                on_aps(aps, "termux")
     threading.Thread(target=run, daemon=True).start()
+
+def wifi_security(caps: str) -> str:
+    """Android 'capabilities' metninden şifreleme türü: [WPA2-PSK-CCMP][RSN-SAE-CCMP][ESS] → WPA3/WPA2."""
+    c = (caps or "").upper()
+    if "SAE" in c or "WPA3" in c:
+        return "WPA3" + ("/WPA2" if "PSK" in c else "")
+    if "EAP" in c:
+        return "WPA2-Kurumsal" if ("RSN" in c or "WPA2" in c) else "WPA-Kurumsal"
+    if "RSN" in c or "WPA2" in c:
+        return "WPA2"
+    if "WPA" in c:
+        return "WPA"
+    if "WEP" in c:
+        return "WEP"
+    if "OWE" in c:
+        return "Açık (OWE şifreli)"
+    return "Açık"
+
+def wifi_channel(freq) -> int | None:
+    try:
+        f = int(freq)
+    except (TypeError, ValueError):
+        return None
+    if f == 2484:
+        return 14
+    if 2412 <= f < 2484:
+        return (f - 2407) // 5
+    if 5150 <= f <= 5900:
+        return (f - 5000) // 5
+    if 5925 <= f <= 7125:
+        return (f - 5950) // 5
+    return None
+
+def normalize_aps(raw: list) -> list[dict]:
+    """Android/Termux tarama sonuçlarını tek biçime getirir; geçersizleri atar, BSSID'ye göre tekilleştirir."""
+    out: dict = {}
+    for r in raw if isinstance(raw, list) else []:
+        if not isinstance(r, dict):
+            continue
+        b = str(r.get("bssid") or "").upper().strip()
+        if not MAC_RE.match(b) or b in ("00:00:00:00:00:00", "02:00:00:00:00:00"):
+            continue
+        freq = r.get("freq") or r.get("frequency") or r.get("frequency_mhz")
+        try:
+            level = int(r.get("level", r.get("rssi")))
+        except (TypeError, ValueError):
+            level = None
+        caps = r.get("capabilities", r.get("caps"))
+        try:
+            width = int(r.get("width") or r.get("channel_bandwidth_mhz") or 0) or None
+        except (TypeError, ValueError):
+            width = None
+        a = {"bssid": b, "ssid": clean_ssid(r.get("ssid"))[:64], "level": level,
+             "freq": int(freq) if str(freq or "").isdigit() else None,
+             "security": wifi_security(caps) if caps is not None else "?",
+             "width": width}
+        a["channel"] = wifi_channel(a["freq"])
+        if b not in out or (level or -999) > (out[b]["level"] or -999):
+            out[b] = a
+    return list(out.values())[:500]
+
+def termux_wifi_scan() -> list[dict] | None:
+    """Termux:API ile çevredeki Wi-Fi ağları (termux-wifi-scaninfo)."""
+    if not shutil.which("termux-wifi-scaninfo"):
+        return None
+    try:
+        out = subprocess.run(["termux-wifi-scaninfo"], capture_output=True, text=True, timeout=20).stdout
+        data = json.loads(out) if out.strip().startswith("[") else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    return normalize_aps(data) if data is not None else None
 
 def maps_url(lat: float, lng: float) -> str:
     return f"https://www.google.com/maps/search/?api=1&query={lat:.6f},{lng:.6f}"
@@ -1210,7 +1334,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>🛰️ LAN Radar 3.2</title>
+<title>🛰️ LAN Radar 3.3</title>
 <style>
   :root { --bg:#090d12; --panel:#111720; --card:#0d131b; --border:#1c2633;
           --accent:#00e5a0; --blue:#29b6f6; --warn:#ffb300; --danger:#ff4d5e;
@@ -1370,6 +1494,11 @@ INDEX_HTML = r"""<!DOCTYPE html>
                 font:650 12px system-ui,sans-serif; color:#141c24; background:rgba(255,255,255,.95);
                 padding:2px 7px; border-radius:7px; box-shadow:0 1px 3px rgba(0,0,0,.3); pointer-events:none;
                 max-width:180px; overflow:hidden; text-overflow:ellipsis; }
+  .leaflet-tooltip.ap-label { background:rgba(13,19,27,.88); color:#e6eef7; border:1px solid #2a3a4d;
+                              font:600 11px system-ui,sans-serif; padding:1px 6px; box-shadow:none; }
+  .leaflet-tooltip.ap-label::before { display:none; }
+  .sig { font-family:ui-monospace,monospace; font-size:11.5px; color:var(--muted); }
+  .sec-dot { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:4px; vertical-align:0; }
   @media (min-width:900px) {
     .map-panel { left:10px; right:auto; top:max(110px, calc(env(safe-area-inset-top) + 100px)); bottom:auto;
                  width:380px; max-height:calc(100vh - 130px); }
@@ -1436,7 +1565,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   </div>
   <div class="side">
     <header>
-      <h1>🛰️ LAN <span>Radar</span> <span class="badge">v3.2</span></h1>
+      <h1>🛰️ LAN <span>Radar</span> <span class="badge">v3.3</span></h1>
       <div class="hdr-btns">
         <button class="btn-ghost" id="mapBtn" title="Harita">🗺️<span class="hdr-txt"> Harita</span></button>
         <a class="btn-ghost" href="/terminal" style="text-decoration:none" title="Terminal">💻<span class="hdr-txt"> Terminal</span></a>
@@ -1552,6 +1681,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     <div class="map-chips">
       <button class="chip" id="chipPts" aria-pressed="false">• Tarama noktaları</button>
       <button class="chip" id="chipNoLoc" aria-pressed="false">❔ Konumsuz ağlar</button>
+      <button class="chip" id="chipAps" aria-pressed="true">📶 Çevre Wi-Fi</button>
     </div>
   </div>
   <div class="map-fabs">
@@ -2128,9 +2258,10 @@ document.getElementById('ouiUpdateBtn').onclick = async () => {
 };
 
 // ═════════════ HARİTA ═════════════
-const MAP = {map: null, nets: null, pts: null, me: null, meAcc: null, temp: null, watch: null,
+const MAP = {map: null, nets: null, pts: null, apLayer: null, me: null, meAcc: null, temp: null, watch: null,
              data: {networks: [], points: [], current: null}, sel: null, mode: null, pick: null,
-             showPts: false, showNoLoc: false, didFit: false, here: null};
+             showPts: false, showNoLoc: false, didFit: false, here: null,
+             aps: {aps: [], last: null, connected: {}}, selAp: null, showAps: true};
 const SRC_TR = {android: 'telefon GPS', browser: 'tarayıcı', termux: 'Termux:API', telegram: 'Telegram',
                 manual: 'elle', device: 'cihaz'};
 function ago(ts) {
@@ -2177,7 +2308,8 @@ async function openMap(selectId) {
     return;
   }
   if (!MAP.map) initMap();
-  if (selectId != null) { MAP.sel = selectId; MAP.mode = null; }
+  if (selectId != null) { MAP.sel = selectId; MAP.selAp = null; MAP.mode = null; }
+  await refreshAps().catch(() => {});
   await refreshNetworks();
   setTimeout(() => MAP.map.invalidateSize(), 50);
   const n = netById(MAP.sel);
@@ -2197,12 +2329,117 @@ function initMap() {
     maxZoom: 19, referrerPolicy: 'strict-origin-when-cross-origin',
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> katkıda bulunanlar'
   }).addTo(map);
+  MAP.apLayer = L.layerGroup().addTo(map);      // ağ iğnelerinin altında kalsın diye önce eklenir
   MAP.nets = L.layerGroup().addTo(map);
   MAP.pts = L.layerGroup();
   map.on('click', e => onMapClick(e.latlng));
+  map.on('zoomend moveend', () => drawAps());     // etiket çakışması ekran konumuna göre hesaplanır
   MAP.map = map;
 }
 function netById(id) { return MAP.data.networks.find(n => n.id === id) || null; }
+
+// ── Çevredeki Wi-Fi ağları (erişim noktaları) ──
+async function refreshAps() {
+  const r = await api('/api/aps');
+  MAP.aps = await r.json();
+  if (MAP.map) { drawAps(); if (MAP.mode !== 'pick') renderMapPanel(); }
+}
+function apById(b) { return MAP.aps.aps.find(a => a.bssid === b) || null; }
+const SEC_COLOR = s => s.startsWith('Açık') ? '#ff7043' : s === 'WEP' ? '#ffb300' : s.startsWith('WPA3') ? '#00e5a0'
+                       : s === '?' ? '#9e9e9e' : '#29b6f6';
+function apMine(a) {
+  const c = MAP.aps.connected || {};
+  return c.bssid ? a.bssid === c.bssid : (!!c.ssid && a.ssid === c.ssid);
+}
+// Erişim noktasının yaklaşık yeri: sinyalin en güçlü alındığı noktadan, sinyal gücüne göre
+// birkaç metre ile ~120 m arası uzaklıkta (yön BSSID'den sabit türetilir; iğneler üst üste binmez).
+function apPos(a) {
+  let h = 0;
+  for (const ch of a.bssid) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  const lvl = a.best_level ?? -70;
+  const d = Math.min(120, Math.max(8, Math.pow(10, (-35 - lvl) / 25)));
+  const ang = (h % 3600) / 3600 * 2 * Math.PI;
+  return [a.lat + d * Math.cos(ang) / 111320, a.lng + d * Math.sin(ang) / (111320 * Math.cos(a.lat * Math.PI / 180))];
+}
+function apMatch(a) {
+  const q = (document.getElementById('mapQ').value || '').trim().toLocaleLowerCase('tr');
+  return !q || [a.ssid, a.bssid, a.vendor, a.security].some(x => (x || '').toLocaleLowerCase('tr').includes(q));
+}
+function drawAps() {
+  if (!MAP.apLayer) return;
+  MAP.apLayer.clearLayers();
+  if (!MAP.showAps) return;
+  const z = MAP.map.getZoom();
+  const shown = MAP.aps.aps.filter(a => a.lat != null && apMatch(a))
+                  .sort((a, b) => (b.bssid === MAP.selAp) - (a.bssid === MAP.selAp) || (b.best_level ?? -999) - (a.best_level ?? -999));
+  const labels = z >= 16 && shown.length <= 600;
+  const taken = [];          // etiket kutuları (ekran pikseli): çakışan etiket gösterilmez
+  for (const a of shown) {
+    const sel = a.bssid === MAP.selAp, mine = apMine(a);
+    const pos = apPos(a);
+    let perm = false;
+    if (labels) {
+      const p = MAP.map.latLngToContainerPoint(pos);
+      const name = a.ssid || '(gizli ağ)';
+      const r = {x: p.x + 7, y: p.y - 9, w: Math.min(180, name.length * 6.6 + 14), h: 18};
+      perm = !taken.some(t => r.x < t.x + t.w && r.x + r.w > t.x && r.y < t.y + t.h && r.y + r.h > t.y);
+      if (perm) taken.push(r);
+    }
+    const m = L.circleMarker(pos, {radius: sel ? 9 : (mine ? 8 : 6), color: sel ? '#ffd34d' : '#fff',
+      weight: sel || mine ? 3 : 1.5, fillColor: SEC_COLOR(a.security), fillOpacity: .9});
+    m.bindTooltip(esc(a.ssid || '(gizli ağ)') + (perm ? '' : ` · ${a.best_level ?? '?'} dBm`),
+                  {permanent: perm, direction: 'right', offset: [7, 0], className: 'ap-label'});
+    m.on('click', ev => { L.DomEvent.stopPropagation(ev); selectAp(a.bssid); });
+    m.addTo(MAP.apLayer);
+  }
+}
+function selectAp(b) {
+  MAP.selAp = b; MAP.sel = null; MAP.mode = null; removeTemp();
+  document.getElementById('mapPanel').classList.remove('min');
+  drawNets(); renderMapPanel();
+}
+function sigBars(l) {
+  if (l == null) return '?';
+  return '▂▄▆█'.slice(0, Math.max(1, Math.min(4, Math.floor((l + 100) / 12))));
+}
+function band(f) { return !f ? '?' : f >= 5925 ? '6 GHz' : f >= 5000 ? '5 GHz' : '2,4 GHz'; }
+function panelAp(a) {
+  const pos = apPos(a);
+  const net = MAP.data.networks.find(n => (n.bssid && n.bssid === a.bssid) || (n.ssid && n.ssid === a.ssid));
+  return panelHead(`<span class="sec-dot" style="background:${SEC_COLOR(a.security)}"></span>${esc(a.ssid || '(gizli ağ)')}`
+                   + (apMine(a) ? '<span class="cur-badge">bağlısınız</span>' : ''),
+                   esc(a.bssid) + (a.vendor && a.vendor !== 'Bilinmiyor' ? ' · ' + esc(a.vendor) : ''),
+                   'MAP.selAp=null;drawNets();renderMapPanel()')
+    + `<div class="mp-body">
+      <div class="kv">
+        <div><span>Şifreleme</span><b>${esc(a.security)}</b></div>
+        <div><span>Bant / kanal</span><b>${band(a.freq)} · k${a.channel ?? '?'}${a.width ? ' · ' + a.width + ' MHz' : ''}</b></div>
+        <div><span>En güçlü sinyal</span><b>${sigBars(a.best_level)} ${a.best_level ?? '?'} dBm</b></div>
+        <div><span>Son sinyal</span><b>${sigBars(a.last_level)} ${a.last_level ?? '?'} dBm</b></div>
+        <div><span>Görülme</span><b>${a.seen_count} kez</b></div>
+        <div><span>Son görülme</span><b>${esc(ago(a.last_seen))}</b></div>
+      </div>
+      <div class="muted" style="font-size:12px">📍 Yaklaşık yer: sinyalin en güçlü alındığı noktanın yakını
+        (${pos[0].toFixed(5)}, ${pos[1].toFixed(5)}${a.acc ? ', ölçüm ±' + Math.round(a.acc) + ' m' : ''}). İlk görülme: ${esc(ago(a.first_seen))}.</div>
+      <div class="mp-actions">
+        <a class="btn" href="${dirUrl({lat: pos[0], lng: pos[1]})}" target="_blank" rel="noopener">🧭 Yol tarifi</a>
+        ${net ? `<button class="btn-ghost" onclick="selectNet(${net.id})">📶 Ağ kartı: ${esc(net.label)}</button>` : ''}
+      </div>
+    </div>`;
+}
+function apListHtml() {
+  const last = MAP.aps.last;
+  if (!MAP.showAps || !last) return '';
+  const recent = MAP.aps.aps.filter(a => a.last_seen >= last.ts - 5 && apMatch(a))
+                   .sort((a, b) => (b.last_level ?? -999) - (a.last_level ?? -999));
+  return `<div class="sec-title" style="margin:8px 0 0;text-transform:none">📶 Son Wi-Fi taraması · ${recent.length} ağ · ${esc(ago(last.ts))}</div>
+    ${recent.slice(0, 15).map(a => `<button class="mini" onclick="selectAp('${a.bssid}');${a.lat != null ? `MAP.map.setView(apPos(apById('${a.bssid}')), Math.max(MAP.map.getZoom(), 17))` : ''}">
+        <span class="sec-dot" style="background:${SEC_COLOR(a.security)}"></span>
+        <span class="grow"><b>${esc(a.ssid || '(gizli ağ)')}</b>${apMine(a) ? '<span class="cur-badge">bağlı</span>' : ''}
+          <span class="sub">${esc(a.security)} · ${band(a.freq)} k${a.channel ?? '?'}${a.vendor && a.vendor !== 'Bilinmiyor' ? ' · ' + esc(a.vendor) : ''}</span></span>
+        <span class="sig">${sigBars(a.last_level)} ${a.last_level ?? ''}</span></button>`).join('')}
+    ${recent.length > 15 ? `<div class="muted" style="font-size:12px">+${recent.length - 15} ağ daha haritada.</div>` : ''}`;
+}
 
 async function refreshNetworks() {
   const r = await api('/api/networks');
@@ -2245,6 +2482,7 @@ function drawNets() {
         .addTo(MAP.pts);
     }
   } else MAP.pts.remove();
+  drawAps();
   if (!MAP.didFit) {
     MAP.didFit = true;
     fitAll();
@@ -2253,13 +2491,15 @@ function drawNets() {
 function fitAll() {
   const pts = MAP.data.networks.filter(n => n.lat != null).map(n => [n.lat, n.lng]);
   if (MAP.here) pts.push([MAP.here.lat, MAP.here.lng]);
+  const last = MAP.aps.last;
+  if (last && last.lat != null) pts.push([last.lat, last.lng]);      // son Wi-Fi taramasının yeri
   const wide = innerWidth >= 900;
   const pad = wide ? {paddingTopLeft: [410, 110], paddingBottomRight: [60, 40]}
                    : {paddingTopLeft: [40, 150], paddingBottomRight: [60, Math.round(innerHeight * 0.48)]};
   if (pts.length) MAP.map.fitBounds(pts.length === 1 ? [pts[0], pts[0]] : pts, {...pad, maxZoom: 16});
 }
 function selectNet(id) {
-  MAP.sel = id; MAP.mode = null; removeTemp();
+  MAP.sel = id; MAP.selAp = null; MAP.mode = null; removeTemp();
   document.getElementById('mapPanel').classList.remove('min');
   drawNets(); renderMapPanel();
 }
@@ -2273,6 +2513,8 @@ function togglePanel() { document.getElementById('mapPanel').classList.toggle('m
 function renderMapPanel() {
   const box = document.getElementById('mapPanel');
   if (MAP.mode === 'pick') { box.innerHTML = panelPick(); return; }
+  const ap = MAP.selAp && apById(MAP.selAp);
+  if (ap) { box.innerHTML = panelAp(ap); return; }
   const n = netById(MAP.sel);
   if (n) { box.innerHTML = panelNet(n); return; }
   const here = MAP.here;
@@ -2291,6 +2533,7 @@ function renderMapPanel() {
         <span class="muted">${d != null ? fmtDist(d) : ''}</span></button>`).join('')
       : '<div class="muted" style="padding:6px 2px">Henüz konumu olan ağ yok. Tarama yaparken konum izni verin ya da bir ağı seçip “Konum ekle”ye basın.</div>'}
       ${noLoc && !MAP.showNoLoc ? `<div class="muted" style="font-size:12px">❔ ${noLoc} ağın konumu yok — üstteki “Konumsuz ağlar” ile listeleyin.</div>` : ''}
+      ${apListHtml()}
     </div>`;
 }
 
@@ -2369,7 +2612,7 @@ async function savePick() {
 }
 function onMapClick(ll) {
   if (MAP.mode === 'pick') { setPick(ll); return; }
-  if (MAP.sel != null) { MAP.sel = null; drawNets(); renderMapPanel(); }
+  if (MAP.sel != null || MAP.selAp) { MAP.sel = null; MAP.selAp = null; drawNets(); renderMapPanel(); }
 }
 async function locHere(id) {
   const p = await getPos(12000);
@@ -2422,6 +2665,11 @@ document.getElementById('fabFit').onclick = () => fitAll();
 document.getElementById('mapBtn').onclick = () => openMap();
 document.getElementById('mapClose').onclick = closeMap;
 document.getElementById('mapQ').oninput = () => { drawNets(); renderMapPanel(); };
+document.getElementById('chipAps').onclick = e => {
+  MAP.showAps = !MAP.showAps; e.currentTarget.setAttribute('aria-pressed', MAP.showAps);
+  if (!MAP.showAps) MAP.selAp = null;
+  drawAps(); renderMapPanel();
+};
 document.getElementById('chipPts').onclick = e => {
   MAP.showPts = !MAP.showPts; e.currentTarget.setAttribute('aria-pressed', MAP.showPts); drawNets();
 };
@@ -2463,6 +2711,9 @@ function connectSSE() {
     log(`❌ Tarama hatası: ${JSON.parse(e.data).error}`);
   });
   es.addEventListener('networks', () => { refreshNetworks().catch(() => {}); });
+  es.addEventListener('aps', () => {
+    if (document.getElementById('mapView').classList.contains('show')) refreshAps().catch(() => {});
+  });
   es.addEventListener('devices', () => { loadDevices().catch(() => {}); });
   es.onerror = () => { es.close(); setTimeout(connectSSE, 3000); };
 }
@@ -3226,6 +3477,15 @@ class RadarEngine:
             self.bus.publish("networks", {"id": nid})
         return ok
 
+    def record_wifi(self, aps: list[dict], src: str) -> dict:
+        """Çevredeki Wi-Fi ağlarını o anki konumla kaydeder ve haritaya bildirir."""
+        res = self.store.record_aps(aps, fresh_location(), src)
+        res["located"] = fresh_location() is not None
+        self.bus.publish("aps", {"count": res["count"], "new": res["new"]})
+        if res["new"]:
+            self.notice(f"📶 Wi-Fi taraması: {res['count']} ağ görüldü, {res['new']} tanesi yeni.")
+        return res
+
     def on_new_location(self):
         """Taramadan sonra gelen konum (ör. Termux GPS geç yanıt verdi) mevcut ağa yazılır."""
         self.apply_location(self.current_network_id, fresh_location())
@@ -3274,7 +3534,7 @@ class RadarEngine:
         if loc and not set_device_context(lat=loc.get("lat"), lng=loc.get("lng"),
                                           acc=loc.get("acc"), src=loc.get("src") or "browser"):
             loc = None
-        termux_probe(on_location=self.on_new_location)
+        termux_probe(on_location=self.on_new_location, on_aps=self.record_wifi)
 
         def run():
             self.bus.publish("scan_start", {"targets": len(targets), "source": source})
@@ -3477,6 +3737,7 @@ class TelegramBot:
     PAGE = 8
     COMMANDS = [("menu", "🏠 Ana menü"), ("tara", "📡 Ağı tara (ör. /tara 192.168.1.0/24)"),
                 ("cihazlar", "📋 Cihazlar"), ("aglar", "🗺️ Ağlar ve konumlar"),
+                ("wifi", "📶 Çevredeki Wi-Fi ağları"),
                 ("harita", "📍 Tüm konumlar"), ("nobetci", "🛡️ Nöbetçi modu"),
                 ("tunel", "🌐 Uzak erişim / tünel"), ("durum", "📊 Sistem durumu"),
                 ("ayarlar", "⚙️ Ayarlar ve dışa aktarma"), ("iptal", "✖️ Bekleyen işlemi iptal et"),
@@ -3623,7 +3884,8 @@ class TelegramBot:
     def _command(self, chat, cmd: str, arg: str):
         self.pending.pop(chat, None)
         views = {"start": self.v_main, "menu": self.v_main, "cihazlar": lambda: self.v_devices(0, True),
-                 "aglar": lambda: self.v_networks(0), "nobetci": self.v_watchdog, "tunel": self.v_tunnel,
+                 "aglar": lambda: self.v_networks(0), "wifi": self.v_wifi,
+                 "nobetci": self.v_watchdog, "tunel": self.v_tunnel,
                  "durum": self.v_status, "ayarlar": self.v_settings, "yardim": self.v_help}
         if cmd in views:
             text, kb = views[cmd]()
@@ -3814,6 +4076,8 @@ class TelegramBot:
             view = self.v_settings()
         elif head == "h":
             view = self.v_help()
+        elif head == "wf":
+            view = self.v_wifi()
         elif head == "mp":
             self.answer(cq["id"])
             self._send_map(chat)
@@ -4097,6 +4361,7 @@ class TelegramBot:
         if nav:
             kb.append(nav)
         full = self.supervisor.full_url() if self.supervisor else None
+        kb.append([btn("📶 Çevredeki Wi-Fi ağları", "wf")])
         row = [btn("📍 Konumları gönder", "mp")]
         if full:
             row.append(ubtn("🗺️ Panoda harita", full + "#harita"))
@@ -4141,6 +4406,38 @@ class TelegramBot:
         if row:
             kb.append(row)
         kb.append([btn("⬅️ Ağlar", "nl:0"), btn("🏠 Menü", "m")])
+        return "\n".join(lines), kb
+
+    def v_wifi(self):
+        e = tg_esc
+        last = self.store.last_wifi_scan()
+        aps = self.store.aps()
+        conn_ssid, conn_bssid = wifi_info()
+        if not last:
+            return ("📶 <b>Çevredeki Wi-Fi ağları</b>\n\nHenüz Wi-Fi taraması yok. Android uygulaması her "
+                    "açıldığında (Termux'ta termux-api ile her taramada) çevredeki ağlar kaydedilir.",
+                    [[btn("🏠 Menü", "m")]])
+        recent = [a for a in aps if a["last_seen"] >= last["ts"] - 5]
+        recent.sort(key=lambda a: -(a["last_level"] if a["last_level"] is not None else -999))
+        where = (f" · 📍 <code>{last['lat']:.4f}, {last['lng']:.4f}</code>"
+                 if last["lat"] is not None else " · konum yok")
+        lines = ["📶 <b>Çevredeki Wi-Fi ağları</b>",
+                 f"Son tarama: {e(ago(last['ts']))} · {last['count']} ağ{where}",
+                 f"Toplam kayıtlı: {len(aps)} erişim noktası", ""]
+        for a in recent[:20]:
+            lv = a["last_level"]
+            bars = "▂▄▆█"[:max(1, min(4, (lv + 100) // 12))] if lv is not None else "?"
+            mine = (conn_bssid and a["bssid"] == conn_bssid) or (not conn_bssid and conn_ssid and a["ssid"] == conn_ssid)
+            lock = "🔓" if a["security"].startswith("Açık") else "🔒"
+            band = "5G" if (a["freq"] or 0) >= 5000 else "2.4G"
+            lines.append(f"{bars} <code>{lv if lv is not None else '?'}</code> {lock} "
+                         f"<b>{e(a['ssid'] or '(gizli ağ)')}</b>{' ✅' if mine else ''} · "
+                         f"{e(a['security'])} · {band} k{a['channel'] or '?'}")
+        if len(recent) > 20:
+            lines.append(f"… +{len(recent) - 20} ağ daha (tamamı panodaki haritada)")
+        full = self.supervisor.full_url() if self.supervisor else None
+        kb = [[ubtn("🗺️ Haritada gör", full + "#harita")]] if full else []
+        kb.append([btn("🔄 Yenile", "wf"), btn("🗺️ Ağlar", "nl:0"), btn("🏠 Menü", "m")])
         return "\n".join(lines), kb
 
     def v_watchdog(self):
@@ -4212,7 +4509,7 @@ class TelegramBot:
 
 COOKIE_NAME = "radar_token"
 TERM_COOKIE = "radar_term"
-MAX_BODY = 64 * 1024
+MAX_BODY = 256 * 1024          # Wi-Fi taraması 500 ağa kadar taşıyabilir
 TG_TOKEN_RE = re.compile(r"^\d{5,12}:[A-Za-z0-9_-]{30,64}$")
 TG_CHAT_RE = re.compile(r"^(-?\d{1,20}|@[A-Za-z0-9_]{5,32})$")
 
@@ -4444,6 +4741,13 @@ class RadarHandler(BaseHTTPRequestHandler):
             self._json(200, {"token_set": bool(tok), "token_hint": hint,
                              "chat_id": self.store.get_setting("tg_chat_id"),
                              "bot_status": self.bot.status if self.bot else "kapalı"}); return
+        if path == "/api/aps":
+            aps = self.store.aps()
+            for a in aps:
+                a["vendor"] = oui_lookup(a["bssid"])
+            ssid, bssid = wifi_info()
+            self._json(200, {"aps": aps, "last": self.store.last_wifi_scan(),
+                             "connected": {"ssid": ssid, "bssid": bssid}}); return
         if path == "/api/networks":
             ssid, _ = wifi_info()
             self._json(200, {"networks": self.store.networks(),
@@ -4508,7 +4812,8 @@ class RadarHandler(BaseHTTPRequestHandler):
                     spec=s("targets", 512) or None,
                     port_mode=pm,
                     notify_telegram_on_diff=self.engine.watchdog_enabled,
-                    loc=self._loc(body, "browser"),
+                    loc=self._loc(body, "android" if s("source", 16) == "auto" else "browser"),
+                    source=s("source", 16) or "web",
                 )
                 self._json(202 if started else 409, {"started": started})
             except ValueError as e:
@@ -4570,6 +4875,14 @@ class RadarHandler(BaseHTTPRequestHandler):
                 set_device_context(lat=loc["lat"], lng=loc["lng"], acc=loc.get("acc"), src="android")
                 self.engine.on_new_location()
             self._json(200, {"ok": True}); return
+        if path == "/api/wifiscan":
+            # Android uygulaması: çevredeki Wi-Fi ağları (açılış taraması)
+            loc = self._loc(body, "android")
+            if loc:
+                set_device_context(lat=loc["lat"], lng=loc["lng"], acc=loc.get("acc"), src="android")
+            aps = normalize_aps(body.get("aps"))
+            res = self.engine.record_wifi(aps, s("src", 16) or "android")
+            self._json(200, {"ok": True, **res}); return
         if path == "/api/location":
             loc = self._loc(body, s("src", 16) or "browser")
             if not loc:

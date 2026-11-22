@@ -233,6 +233,16 @@ class BotTests(unittest.TestCase):
         self.msg("/sh id")
         self.assertIn("Bilinmeyen komut", self.last_text()["text"])
 
+    def test_wifi_view(self):
+        self.msg("/wifi")
+        self.assertIn("Henüz Wi-Fi taraması yok", self.last_text()["text"])
+        self.engine.record_wifi(L.normalize_aps(SAMPLE_APS), "android")
+        self.cb("wf")
+        t = self.last_text()["text"]
+        self.assertIn("Komsu_Acik", t)
+        self.assertIn("(gizli ağ)", t)
+        self.assertLess(t.index("Ev"), t.index("Komsu_Acik"), "güçlü sinyal önce gelmeli")
+
     def test_export_sends_document(self):
         self.cb("se:csv")
         files = [c for c in self.fake.calls if c[0] == "sendDocument"]
@@ -295,9 +305,69 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(L.wifi_info()[0], "Ofis-5G")
         self.assertEqual(self.req("/api/network", {"id": 9999, "action": "rename"})[0], 404)
 
+    def test_wifiscan_endpoint(self):
+        code, d = self.req("/api/wifiscan", {"aps": SAMPLE_APS, "lat": 41.1, "lng": 29.1, "acc": 9})
+        self.assertEqual((code, d["count"], d["located"]), (200, 3, True))
+        code, d = self.req("/api/aps")
+        self.assertEqual(code, 200)
+        ev = next(a for a in d["aps"] if a["ssid"] == "Ev")
+        self.assertEqual((ev["lat"], ev["security"]), (41.1, "WPA2"))
+        self.assertIn("vendor", ev)
+        self.assertEqual(d["last"]["count"], 3)
+        self.assertEqual(self.req("/api/aps", auth=False)[0], 401)
+
     def test_static_leaflet(self):
         with urllib.request.urlopen(self.base + "/static/leaflet.js") as r:
             self.assertIn(b"Leaflet 1.9.4", r.read(200))
+
+
+SAMPLE_APS = [
+    {"ssid": "Ev", "bssid": "aa:bb:cc:00:00:01", "level": -48, "freq": 5180,
+     "capabilities": "[WPA2-PSK-CCMP][RSN-PSK-CCMP][ESS]", "width": 80},
+    {"ssid": "Komsu_Acik", "bssid": "aa:bb:cc:00:00:02", "level": -81, "freq": 2437, "capabilities": "[ESS]"},
+    {"ssid": "", "bssid": "aa:bb:cc:00:00:03", "level": -70, "freq": 2412, "capabilities": "[RSN-SAE-CCMP][ESS]"},
+    {"ssid": "gecersiz", "bssid": "02:00:00:00:00:00", "level": -50, "freq": 2412},
+    {"ssid": "Ev", "bssid": "AA:BB:CC:00:00:01", "level": -60, "freq": 5180, "capabilities": "[RSN-PSK]"},
+]
+
+
+class WifiTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.s = L.Store(Path(self.tmp.name) / "w.db")
+
+    def tearDown(self):
+        self.s.db.close()
+        self.tmp.cleanup()
+
+    def test_normalize(self):
+        aps = {a["bssid"]: a for a in L.normalize_aps(SAMPLE_APS)}
+        self.assertEqual(len(aps), 3, "geçersiz BSSID atılmalı, tekrar eden BSSID tekilleşmeli")
+        ev = aps["AA:BB:CC:00:00:01"]
+        self.assertEqual((ev["level"], ev["channel"], ev["security"], ev["width"]), (-48, 36, "WPA2", 80))
+        self.assertEqual(aps["AA:BB:CC:00:00:02"]["security"], "Açık")
+        self.assertEqual(aps["AA:BB:CC:00:00:02"]["channel"], 6)
+        self.assertEqual(aps["AA:BB:CC:00:00:03"]["security"], "WPA3")
+        # Termux biçimi
+        t = L.normalize_aps([{"bssid": "11:22:33:44:55:66", "frequency_mhz": 2462, "rssi": -55, "ssid": "X",
+                              "channel_bandwidth_mhz": "20"}])
+        self.assertEqual((t[0]["channel"], t[0]["level"], t[0]["width"], t[0]["security"]), (11, -55, 20, "?"))
+        self.assertEqual(L.normalize_aps("çöp"), [])
+
+    def test_record_keeps_strongest_location(self):
+        aps = L.normalize_aps(SAMPLE_APS[:2])
+        r = self.s.record_aps(aps, {"lat": 41.0, "lng": 29.0, "acc": 10}, "android")
+        self.assertEqual((r["count"], r["new"]), (2, 2))
+        weaker = [dict(aps[0], level=-75)]
+        self.s.record_aps(weaker, {"lat": 41.5, "lng": 29.5, "acc": 10}, "android")
+        a = {x["bssid"]: x for x in self.s.aps()}["AA:BB:CC:00:00:01"]
+        self.assertEqual((a["lat"], a["best_level"], a["last_level"], a["seen_count"]), (41.0, -48, -75, 2))
+        stronger = [dict(aps[0], level=-40)]
+        self.s.record_aps(stronger, {"lat": 41.2, "lng": 29.2}, "android")
+        a = {x["bssid"]: x for x in self.s.aps()}["AA:BB:CC:00:00:01"]
+        self.assertEqual((a["lat"], a["best_level"]), (41.2, -40))
+        self.s.record_aps(L.normalize_aps(SAMPLE_APS[2:3]), None, "termux")
+        self.assertEqual(self.s.last_wifi_scan()["count"], 1)
 
 
 class HelperTests(unittest.TestCase):
