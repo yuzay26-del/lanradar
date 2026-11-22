@@ -1,0 +1,80 @@
+# 🛰️ LAN Radar
+
+Yerel ağ keşif ve izleme aracı: web panosu, Telegram'dan tam kontrol, tarama yapılan yerlerin
+haritası, web terminali ve her açılışta kendiliğinden kurulan Cloudflare tüneli.
+
+Üç şekilde çalışır: **Android uygulaması (APK)**, **Termux** ve **bilgisayar** (Windows, Linux, macOS).
+Hepsi aynı `lanradar.py` dosyasını kullanır ve yalnızca Python'un standart kütüphanesine ihtiyaç duyar.
+
+## Özellikler
+
+- **Tarama:** ping atmadan, saf asyncio ile port taraması; mDNS/SSDP ile cihaz adları; MAC üretici listesi (OUI)
+- **Nöbetçi modu:** ağ arka planda düzenli taranır; yeni cihaz katılınca veya biri ayrılınca Telegram'a uyarı gelir
+- **Telegram kontrol botu:** web arayüzündeki her şey düğmeli menülerle yönetilir:
+  - tarama (hızlı, geniş, tam ya da kendi yazdığınız hedef)
+  - cihaz listesi ve cihaz kartları: gecikme ölçme, Wake-on-LAN, takma ad, not
+  - ağlar ve konumlar
+  - nöbetçi modu
+  - tünel ve uzak erişim
+  - sistem durumu
+  - CSV/JSON dışa aktarma
+- **Harita:** her tarama, yapıldığı yerin konumuyla kaydedilir.
+  - Ağlar haritada Wi-Fi adlarıyla görünür; tıklayınca bilgi kartı açılır (adres, cihazlar, tarama geçmişi, yol tarifi).
+  - Konum dört yoldan gelebilir: telefonun GPS'i, tarayıcı, Termux:API veya Telegram'a gönderilen konum. Elle de düzeltilebilir.
+- **Uzaktan erişim:** Cloudflare Quick Tunnel her açılışta başlar, düşerse yeniden kurulur ve yeni link Telegram'a gider.
+  Linksiz girişte panel anahtarı istenir.
+- **Web terminali:** xterm.js ile; panel anahtarından ayrı bir şifreyle korunur.
+- **Güvenlik:**
+  - panel anahtarı (HttpOnly çerez), CSRF ve DNS-rebinding koruması, XSS kaçışlama
+  - yalnızca yerel ağ hedefleri taranabilir
+  - Telegram botu yalnızca kayıtlı chat ID'ye yanıt verir ve kabuk komutu çalıştırmaz
+
+## Kurulum
+
+### Android uygulaması
+[Releases](../../releases) sayfasından APK'yı indirin. Çoğu telefon için `arm64`, eski 32 bit telefonlar için `arm32`.
+Termux gerekmez. İlk açılışta terminal şifresi gösterilir, ardından konum izni istenir.
+Uzaktan giriş linki ve panel anahtarı uygulama menüsündeki **Uzaktan erişim bilgileri**'nde.
+
+### Termux
+```bash
+pkg install -y git
+git clone https://github.com/yuzay26-del/lanradar ~/lanradar
+bash ~/lanradar/scripts/install-termux.sh
+lanradar
+```
+Tek satırda: `curl -fsSL https://raw.githubusercontent.com/yuzay26-del/lanradar/main/scripts/install-termux.sh | bash`
+
+- Güncellemek için: `lanradar-guncelle`
+- Wi-Fi adı ve konum için **Termux:API** uygulaması ve `termux-api` paketi gerekir (betik kurar).
+- Telefon açılınca otomatik başlatma için **Termux:Boot** uygulaması gerekir.
+
+### Bilgisayar
+```bash
+git clone https://github.com/yuzay26-del/lanradar && cd lanradar
+python lanradar.py            # cloudflared yoksa GitHub'dan indirilir ve SHA256 ile doğrulanır
+```
+
+## Telegram kurulumu
+1. @BotFather'dan bot oluşturun ve token'ı alın.
+2. Panoda ⚙️ Ayarlar → Telegram bölümüne token'ı yazıp kaydedin. Chat ID'yi henüz boş bırakın.
+3. Telegram'da bota `/start` yazın. Bot, chat ID'nizi yanıt olarak söyler.
+4. Chat ID'yi panoya yazıp kaydedin. Bota deneme mesajı gelir; artık `/menu` ile her şeyi Telegram'dan yönetebilirsiniz.
+
+Bota istediğiniz an konum gönderebilirsiniz; hangi ağa ait olduğunu sorar.
+Aynı bot aynı anda yalnızca bir kopyada çalışır. APK ve Termux'u birlikte çalıştıracaksanız iki ayrı bot kullanın.
+
+## Gizlilik
+- Tüm veriler cihazınızdaki SQLite veritabanında durur: Android'de uygulama klasöründe, diğerlerinde `~/.lanradar/`.
+- Adres bulma açıksa koordinatlar OpenStreetMap Nominatim'e gönderilir. Ayarlardan kapatabilirsiniz.
+- Harita karoları OpenStreetMap'ten yüklenir.
+
+## Geliştirme
+```bash
+python -m unittest discover -s tests -v      # testler (internet gerektirmez)
+python lanradar.py --selftest
+```
+APK derlemesi için [android/README.md](android/README.md) dosyasına bakın.
+
+Üçüncü taraf bileşenler: [Leaflet](https://leafletjs.com) 1.9.4 (BSD-2, `lanradar_static/LEAFLET-LICENSE`),
+[xterm.js](https://xtermjs.org) 5.5 (MIT), [cloudflared](https://github.com/cloudflare/cloudflared) (Apache-2.0, Termux paketi).

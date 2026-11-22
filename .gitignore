@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.pyc
+
+# Android derleme çıktıları ve yerel ayarlar
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+*.apk
+*.aab
+
+# İmza anahtarı ve şifreleri — ASLA yüklemeyin
+android/keystore.properties
+*.jks
+*.keystore
+
+# İndirilen ikili dosyalar (python android/fetch.py ile gelir, ~27 MB)
+android/app/src/main/jniLibs/
+
+# Çalışma verileri
+.lanradar/
+*.db
