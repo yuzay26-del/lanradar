@@ -56,7 +56,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
-__version__ = "3.4.0"
+__version__ = "3.4.1"
 IN_TERMUX = "com.termux" in os.environ.get("PREFIX", "") or "TERMUX_VERSION" in os.environ
 IN_ANDROID_APP = os.environ.get("LANRADAR_ANDROID") == "1"
 # Veri klasörü: Android uygulamasında uygulamanın kendi dizini, diğerlerinde ~/.lanradar
@@ -3753,6 +3753,27 @@ class TunnelSupervisor:
 GITHUB_REPO = os.environ.get("LANRADAR_REPO", "yuzay26-del/lanradar")
 APP_DIR = Path(__file__).resolve().parent
 
+def http_get(url: str, timeout: float = 30, headers: dict | None = None) -> bytes:
+    """HTTPS GET. Python'un sertifika doğrulaması başarısız olursa (Windows kök sertifikaları gerektikçe
+    indirir, Python bunu yapamaz) sistemin curl'üne geçer; curl de sertifikayı doğrular."""
+    h = {"User-Agent": f"LANRadar/{__version__}", **(headers or {})}
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=timeout) as r:
+            return r.read()
+    except urllib.error.URLError as e:
+        if not isinstance(e.reason, ssl.SSLError) or not shutil.which("curl"):
+            raise
+        cmd = ["curl", "-fsSL", "--max-time", str(int(timeout))]
+        for k, v in h.items():
+            cmd += ["-H", f"{k}: {v}"]
+        p = subprocess.run(cmd + [url], capture_output=True, timeout=timeout + 10)
+        if p.returncode != 0:
+            code = re.search(rb"error: (\d{3})", p.stderr)
+            if code:
+                raise urllib.error.HTTPError(url, int(code.group(1)), p.stderr.decode("utf-8", "replace"), None, None)
+            raise OSError(f"curl: {p.stderr.decode('utf-8', 'replace').strip()[:200]}")
+        return p.stdout
+
 def vtuple(v: str) -> tuple:
     nums = re.findall(r"\d+", str(v or "").split("-")[0].split("+")[0])
     return tuple(int(n) for n in nums[:3]) + (0,) * (3 - len(nums[:3]))
@@ -3811,11 +3832,9 @@ class Updater:
         return bool(self.latest) and vtuple(self.latest["version"]) > vtuple(__version__)
 
     def check(self, auto_apply: bool = False) -> dict:
-        req = urllib.request.Request(self.API.format(repo=GITHUB_REPO), headers={
-            "Accept": "application/vnd.github+json", "User-Agent": f"LANRadar/{__version__}"})
         try:
-            with urllib.request.urlopen(req, timeout=20) as r:
-                d = json.loads(r.read())
+            d = json.loads(http_get(self.API.format(repo=GITHUB_REPO), timeout=20,
+                                    headers={"Accept": "application/vnd.github+json"}))
         except urllib.error.HTTPError as e:
             self.last_check = time.time()
             self.error = "GitHub'da henüz yayınlanmış sürüm yok" if e.code == 404 else f"GitHub {e.code}"
@@ -3919,9 +3938,7 @@ class Updater:
         url = (self.latest or {}).get("tarball")
         if not url:
             return False, "sürüm arşivi yok"
-        req = urllib.request.Request(url, headers={"User-Agent": f"LANRadar/{__version__}"})
-        with urllib.request.urlopen(req, timeout=120) as r:
-            data = r.read()
+        data = http_get(url, timeout=120)
         want = ("lanradar.py", "lanradar_static/", "scripts/")
         backup = APP_DIR / ".guncelleme-yedek"
         with tempfile.TemporaryDirectory() as td:
@@ -3973,7 +3990,11 @@ def restart_self():
     argv = [sys.executable, str(APP_DIR / "lanradar.py"), *sys.argv[1:]]
     sys.stdout.flush()
     sys.stderr.flush()
-    os.execv(sys.executable, argv)
+    if os.name == "nt":
+        # Windows'ta execv yoldaki boşlukları ("Program Files") tırnaklamaz: yeni süreci başlatıp çık
+        subprocess.Popen(argv, close_fds=True)
+        os._exit(0)
+    os.execv(sys.executable, argv)              # Termux/Linux: aynı PID, Termux:Boot/servis bozulmaz
 
 
 # ═══════════════════════════════════════════════════════════════════════
