@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""🛰️ LAN Radar 3.3 — Web-First, Zero-Subprocess Asyncio, Termux & Masaüstü Uyumlu.
+"""🛰️ LAN Radar 3.4 — Web-First, Zero-Subprocess Asyncio, Termux & Masaüstü Uyumlu.
 
 Özellikler:
 - Tek komutla (`lanradar`) doğrudan Web Panosu + Arka Plan Servisi başlatma
@@ -56,7 +56,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
-__version__ = "3.3.0"
+__version__ = "3.4.0"
 IN_TERMUX = "com.termux" in os.environ.get("PREFIX", "") or "TERMUX_VERSION" in os.environ
 IN_ANDROID_APP = os.environ.get("LANRADAR_ANDROID") == "1"
 # Veri klasörü: Android uygulamasında uygulamanın kendi dizini, diğerlerinde ~/.lanradar
@@ -1334,7 +1334,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>🛰️ LAN Radar 3.3</title>
+<title>🛰️ LAN Radar 3.4</title>
 <style>
   :root { --bg:#090d12; --panel:#111720; --card:#0d131b; --border:#1c2633;
           --accent:#00e5a0; --blue:#29b6f6; --warn:#ffb300; --danger:#ff4d5e;
@@ -1565,7 +1565,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   </div>
   <div class="side">
     <header>
-      <h1>🛰️ LAN <span>Radar</span> <span class="badge">v3.3</span></h1>
+      <h1>🛰️ LAN <span>Radar</span> <span class="badge">v3.4</span></h1>
       <div class="hdr-btns">
         <button class="btn-ghost" id="mapBtn" title="Harita">🗺️<span class="hdr-txt"> Harita</span></button>
         <a class="btn-ghost" href="/terminal" style="text-decoration:none" title="Terminal">💻<span class="hdr-txt"> Terminal</span></a>
@@ -1660,6 +1660,15 @@ INDEX_HTML = r"""<!DOCTYPE html>
     <label class="row-wrap" style="font-size:12.5px;margin-bottom:6px"><input type="checkbox" id="optGeoBrowser"> Taramada bu tarayıcının konumunu kullan</label>
     <label class="row-wrap" style="font-size:12.5px;margin-bottom:8px"><input type="checkbox" id="optGeocode"> Koordinattan adres bul (OpenStreetMap Nominatim'e koordinat gönderilir)</label>
     <button class="btn-ghost" onclick="closeModal('settingsModal');openMap()">🗺️ Haritayı aç</button>
+
+    <div class="sec-title">⬆️ Güncelleme (GitHub)</div>
+    <div id="updBox" class="note-box">Yükleniyor…</div>
+    <label class="row-wrap" style="font-size:12.5px;margin-bottom:8px"><input type="checkbox" id="optUpdAuto"> Otomatik güncelle (6 saatte bir denetlenir)</label>
+    <div class="row-wrap">
+      <button class="btn-ghost" id="updCheck">🔄 Şimdi denetle</button>
+      <button class="btn" id="updApply" style="display:none">⬆️ Güncelle</button>
+    </div>
+    <div id="updMsg" class="msg"></div>
 
     <div class="sec-title">📦 Veri Yönetimi & Veritabanı</div>
     <div style="display:flex;gap:6px;flex-wrap:wrap">
@@ -2147,6 +2156,43 @@ async function refreshTelegram() {
   box.innerHTML += '<br>🤖 Kontrol botu: <b>' + esc(d.bot_status || '—') + '</b>' +
     (d.token_set && d.chat_id ? '<br><span style="font-size:11px">Telegram\'da bota <b>/menu</b> yazarak her şeyi oradan yönetebilirsiniz.</span>' : '');
 }
+function showUpdate(s) {
+  const box = document.getElementById('updBox');
+  if (!s || s.disabled) { box.textContent = 'Güncelleme denetimi kapalı (--no-update).'; return; }
+  const how = {apk: 'Android uygulaması: yeni APK, uygulama açılınca kurulum için sunulur.',
+               git: 'Yeni kod GitHub\'dan çekilir, test edilir ve LAN Radar yeniden başlatılır.',
+               files: 'Sürüm arşivi indirilir, test edilir ve LAN Radar yeniden başlatılır.'}[s.mode] || '';
+  box.innerHTML = `Kurulu: <b>v${esc(s.current)}</b> · GitHub: <b>${s.latest ? 'v' + esc(s.latest) : '—'}</b>
+    ${s.newer ? ' · <b style="color:var(--accent)">🆕 yeni sürüm var</b>' : (s.latest ? ' · ✅ güncel' : '')}
+    <br><span style="font-size:11px">${esc(how)} Son denetim: ${esc(ago(s.last_check))}.</span>
+    ${s.error ? '<br>⚠️ ' + esc(s.error) : ''}
+    ${s.newer && s.notes ? '<br><span style="font-size:11.5px;white-space:pre-wrap">' + esc(s.notes.slice(0, 600)) + '</span>' : ''}`;
+  document.getElementById('optUpdAuto').checked = !!s.auto;
+  const ap = document.getElementById('updApply');
+  ap.style.display = s.newer && s.mode !== 'apk' ? '' : 'none';
+  ap.textContent = '⬆️ v' + (s.latest || '') + ' sürümüne güncelle';
+}
+async function refreshUpdate() {
+  const r = await api('/api/update');
+  showUpdate(await r.json());
+}
+document.getElementById('updCheck').onclick = async () => {
+  setMsg('updMsg', '⏳ GitHub denetleniyor…', true);
+  const r = await postJSON('/api/update', {action: 'check'});
+  const d = await r.json();
+  showUpdate(d);
+  setMsg('updMsg', d.error ? '⚠️ ' + d.error : (d.newer ? '🆕 v' + d.latest + ' hazır.' : '✅ Güncel.'), !d.error);
+};
+document.getElementById('updApply').onclick = async () => {
+  if (!confirm('LAN Radar güncellenip yeniden başlatılacak (tünel linki değişir, açık terminaller kapanır). Devam?')) return;
+  setMsg('updMsg', '⏳ İndiriliyor ve test ediliyor…', true);
+  const r = await postJSON('/api/update', {action: 'apply'});
+  const d = await r.json();
+  setMsg('updMsg', (d.ok ? '✅ ' : '❌ ') + d.message + (d.ok ? ' — sayfa birazdan yenilenecek.' : ''), d.ok);
+  if (d.ok) setTimeout(() => location.reload(), 15000);
+};
+document.getElementById('optUpdAuto').onchange = e => postJSON('/api/update', {action: 'auto', auto: e.target.checked});
+
 document.getElementById('optGeoBrowser').onchange = e => {
   try { localStorage.setItem('lr_geo', e.target.checked ? 'on' : 'off'); } catch (_) {}
 };
@@ -2159,7 +2205,8 @@ document.getElementById('settingsBtn').onclick = async () => {
   gb.checked = geoAllowed(); gb.disabled = !GEO_OK;
   if (!GEO_OK) gb.parentElement.title = 'Tarayıcı konumu yalnızca güvenli bağlantıda (localhost / https) çalışır';
   document.getElementById('optGeocode').checked = MAP.data.geocode !== false;
-  await Promise.all([refreshTunnel(), refreshTelegram()]).catch(() => {});
+  setMsg('updMsg', '');
+  await Promise.all([refreshTunnel(), refreshTelegram(), refreshUpdate()]).catch(() => {});
 };
 document.getElementById('tunnelCopy').onclick = async () => {
   const ok = await copyText(document.getElementById('tunnelUrl').value);
@@ -2711,6 +2758,7 @@ function connectSSE() {
     log(`❌ Tarama hatası: ${JSON.parse(e.data).error}`);
   });
   es.addEventListener('networks', () => { refreshNetworks().catch(() => {}); });
+  es.addEventListener('update', e => { showUpdate(JSON.parse(e.data)); });
   es.addEventListener('aps', () => {
     if (document.getElementById('mapView').classList.contains('show')) refreshAps().catch(() => {});
   });
@@ -3700,6 +3748,235 @@ class TunnelSupervisor:
 
 
 # ═══════════════════════════════════════════════════════════════════════
+#  GITHUB OTOMATİK GÜNCELLEME
+# ═══════════════════════════════════════════════════════════════════════
+GITHUB_REPO = os.environ.get("LANRADAR_REPO", "yuzay26-del/lanradar")
+APP_DIR = Path(__file__).resolve().parent
+
+def vtuple(v: str) -> tuple:
+    nums = re.findall(r"\d+", str(v or "").split("-")[0].split("+")[0])
+    return tuple(int(n) for n in nums[:3]) + (0,) * (3 - len(nums[:3]))
+
+
+class Updater:
+    """GitHub Releases'tan yeni sürümü denetler.
+    - Termux / bilgisayar: kodu indirir (git deposuysa 'git pull', değilse sürüm arşivi), önce
+      sistem testinden geçirir, başarısızsa geri alır, sonra kendini yeniden başlatır.
+    - Android uygulaması: yalnızca bildirir; APK'yı uygulama indirip Android kurulumunu açar."""
+    CHECK_EVERY = 6 * 3600
+    API = "https://api.github.com/repos/{repo}/releases/latest"
+
+    def __init__(self, store: Store, engine: RadarEngine):
+        self.store, self.engine = store, engine
+        self.latest: dict | None = None
+        self.last_check = 0.0
+        self.error = ""
+        self.busy = False
+        self.notify = None                  # Telegram'a mesaj (TelegramBot bağlar)
+        self.term_mgr: TermManager | None = None
+        self._lock = threading.Lock()
+
+    @property
+    def mode(self) -> str:
+        if IN_ANDROID_APP:
+            return "apk"
+        if (APP_DIR / ".git").exists() and shutil.which("git"):
+            return "git"
+        return "files"
+
+    @property
+    def auto(self) -> bool:
+        return self.store.get_setting("upd_auto", "1") == "1"
+
+    def start(self):
+        threading.Thread(target=self._loop, daemon=True, name="updater").start()
+
+    def _loop(self):
+        time.sleep(90)                       # açılışta önce tünel/tarama otursun
+        while True:
+            try:
+                self.check(auto_apply=True)
+            except Exception as e:
+                self.error = str(e)[:200]
+            time.sleep(self.CHECK_EVERY)
+
+    def status(self) -> dict:
+        lt = self.latest or {}
+        return {"current": __version__, "latest": lt.get("version"), "newer": self.newer(),
+                "mode": self.mode, "auto": self.auto, "busy": self.busy, "error": self.error,
+                "last_check": self.last_check, "notes": lt.get("notes", ""), "url": lt.get("html_url", ""),
+                "published": lt.get("published", ""), "assets": lt.get("assets", {}), "repo": GITHUB_REPO}
+
+    def newer(self) -> bool:
+        return bool(self.latest) and vtuple(self.latest["version"]) > vtuple(__version__)
+
+    def check(self, auto_apply: bool = False) -> dict:
+        req = urllib.request.Request(self.API.format(repo=GITHUB_REPO), headers={
+            "Accept": "application/vnd.github+json", "User-Agent": f"LANRadar/{__version__}"})
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                d = json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            self.last_check = time.time()
+            self.error = "GitHub'da henüz yayınlanmış sürüm yok" if e.code == 404 else f"GitHub {e.code}"
+            return self.status()
+        except (OSError, ValueError) as e:
+            self.error = f"GitHub'a ulaşılamadı: {e}"
+            return self.status()
+        self.last_check, self.error = time.time(), ""
+        tag = d.get("tag_name") or ""
+        self.latest = {"tag": tag, "version": tag.lstrip("vV"), "notes": (d.get("body") or "")[:2000],
+                       "html_url": d.get("html_url", ""), "published": d.get("published_at", ""),
+                       "tarball": d.get("tarball_url", ""),
+                       "assets": {a["name"]: a["browser_download_url"] for a in d.get("assets", [])
+                                  if a.get("name", "").endswith(".apk")}}
+        if self.newer():
+            self._announce()
+            if auto_apply and self.auto and self.mode != "apk":
+                ok, why = self.safe_to_restart()
+                if ok:
+                    threading.Thread(target=self.apply, daemon=True).start()
+                else:
+                    self.engine.notice(f"🔄 v{self.latest['version']} hazır; güncelleme ertelendi ({why}).")
+        return self.status()
+
+    def _announce(self):
+        v = self.latest["version"]
+        if self.store.get_setting("upd_announced") == v:
+            return
+        self.store.set_setting("upd_announced", v)
+        how = ("Uygulamayı açınca kurulum penceresi çıkar." if self.mode == "apk"
+               else ("Otomatik kurulacak." if self.auto else "Panodan ya da buradan güncelleyebilirsiniz."))
+        self.engine.notice(f"🔄 Yeni sürüm: v{v} (şu an v{__version__}). {how}")
+        self.engine.bus.publish("update", self.status())
+        if self.notify:
+            self.notify("announce", self.status())
+
+    def safe_to_restart(self) -> tuple[bool, str]:
+        if self.engine.is_scanning:
+            return False, "tarama sürüyor"
+        if self.term_mgr and self.term_mgr.list():
+            return False, "açık terminal oturumu var"
+        return True, ""
+
+    def _git(self, *args, timeout=120) -> subprocess.CompletedProcess:
+        return subprocess.run(["git", "-C", str(APP_DIR), *args], capture_output=True, text=True, timeout=timeout)
+
+    def _selftest(self) -> tuple[bool, str]:
+        try:
+            p = subprocess.run([sys.executable, str(APP_DIR / "lanradar.py"), "--selftest"],
+                               capture_output=True, text=True, timeout=120,
+                               env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+        except (OSError, subprocess.SubprocessError) as e:
+            return False, str(e)
+        return p.returncode == 0, (p.stdout + p.stderr)[-400:]
+
+    def apply(self, force: bool = False) -> tuple[bool, str]:
+        """Yeni sürümü kurar ve yeniden başlatır. Başarısızlıkta eski sürüm korunur."""
+        with self._lock:
+            if self.busy:
+                return False, "güncelleme zaten sürüyor"
+            if self.mode == "apk":
+                return False, "Android uygulaması APK ile güncellenir"
+            if not self.newer() and not force:
+                return False, "zaten güncel"
+            ok, why = self.safe_to_restart()
+            if not ok and not force:
+                return False, why
+            self.busy = True
+        target = self.latest["version"] if self.latest else "?"
+        try:
+            ok, msg = self._apply_git() if self.mode == "git" else self._apply_files()
+        except Exception as e:
+            ok, msg = False, str(e)
+        if not ok:
+            self.busy = False
+            self.error = msg[:300]
+            self.engine.notice(f"❌ Güncelleme başarısız, eski sürüm korunuyor: {msg[:200]}")
+            if self.notify:
+                self.notify("failed", {"error": msg[:300], "latest": target})
+            return False, msg
+        self.engine.notice(f"✅ v{target} kuruldu; LAN Radar yeniden başlatılıyor…")
+        if self.notify:
+            self.notify("done", {"from": __version__, "to": target})
+        threading.Thread(target=restart_self, daemon=True).start()
+        return True, f"v{target} kuruldu, yeniden başlatılıyor"
+
+    def _apply_git(self) -> tuple[bool, str]:
+        old = self._git("rev-parse", "HEAD").stdout.strip()
+        p = self._git("pull", "--ff-only", "origin", "main", timeout=180)
+        if p.returncode != 0:
+            return False, "git pull: " + (p.stderr or p.stdout).strip()[-300:]
+        ok, out = self._selftest()
+        if not ok:
+            self._git("reset", "--hard", old)
+            return False, "yeni sürüm sistem testinden geçemedi, geri alındı: " + out
+        return True, "git"
+
+    def _apply_files(self) -> tuple[bool, str]:
+        import tarfile
+        import tempfile
+        url = (self.latest or {}).get("tarball")
+        if not url:
+            return False, "sürüm arşivi yok"
+        req = urllib.request.Request(url, headers={"User-Agent": f"LANRadar/{__version__}"})
+        with urllib.request.urlopen(req, timeout=120) as r:
+            data = r.read()
+        want = ("lanradar.py", "lanradar_static/", "scripts/")
+        backup = APP_DIR / ".guncelleme-yedek"
+        with tempfile.TemporaryDirectory() as td:
+            tf = tarfile.open(fileobj=io.BytesIO(data))
+            files = {}
+            for m in tf.getmembers():
+                rel = m.name.split("/", 1)[1] if "/" in m.name else ""
+                if m.isfile() and rel.startswith(want) and ".." not in rel.split("/"):
+                    files[rel] = tf.extractfile(m).read()
+            if "lanradar.py" not in files:
+                return False, "arşivde lanradar.py yok"
+            compile(files["lanradar.py"], "lanradar.py", "exec")      # sözdizimi denetimi
+            shutil.rmtree(backup, ignore_errors=True)
+            for rel, blob in files.items():
+                dst = APP_DIR / rel
+                if dst.exists():
+                    (backup / rel).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(dst, backup / rel)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                tmp = dst.with_name(dst.name + ".yeni")
+                tmp.write_bytes(blob)
+                os.replace(tmp, dst)
+                if rel.endswith(".sh"):
+                    os.chmod(dst, 0o755)
+        ok, out = self._selftest()
+        if not ok:
+            for p in backup.rglob("*"):
+                if p.is_file():
+                    os.replace(p, APP_DIR / p.relative_to(backup))
+            return False, "yeni sürüm sistem testinden geçemedi, geri alındı: " + out
+        return True, "dosyalar"
+
+
+def restart_self():
+    """Tüneli, terminalleri ve sunucuyu kapatıp aynı komutla yeniden başlar (Termux/bilgisayar)."""
+    time.sleep(1.5)                         # bildirimlerin gitmesine fırsat
+    sup = _RUNTIME.get("supervisor")
+    if sup:
+        sup.pause()
+    mgr = _RUNTIME.get("term_mgr")
+    if mgr:
+        mgr.kill_all()
+    srv = _RUNTIME.get("server")
+    if srv:
+        try:
+            srv.server_close()
+        except OSError:
+            pass
+    argv = [sys.executable, str(APP_DIR / "lanradar.py"), *sys.argv[1:]]
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os.execv(sys.executable, argv)
+
+
+# ═══════════════════════════════════════════════════════════════════════
 #  TELEGRAM KONTROL BOTU (web arayüzünün aynası)
 # ═══════════════════════════════════════════════════════════════════════
 DEV_ICONS = {"router": "🌐", "printer": "🖨️", "tv": "📺", "android": "🤖", "windows": "🖥️",
@@ -3740,12 +4017,14 @@ class TelegramBot:
                 ("wifi", "📶 Çevredeki Wi-Fi ağları"),
                 ("harita", "📍 Tüm konumlar"), ("nobetci", "🛡️ Nöbetçi modu"),
                 ("tunel", "🌐 Uzak erişim / tünel"), ("durum", "📊 Sistem durumu"),
-                ("ayarlar", "⚙️ Ayarlar ve dışa aktarma"), ("iptal", "✖️ Bekleyen işlemi iptal et"),
+                ("ayarlar", "⚙️ Ayarlar ve dışa aktarma"), ("guncelle", "⬆️ LAN Radar güncellemesi"),
+                ("iptal", "✖️ Bekleyen işlemi iptal et"),
                 ("yardim", "❔ Yardım")]
 
     def __init__(self, store: Store, engine: RadarEngine, panel_token: str):
         self.store, self.engine, self.panel_token = store, engine, panel_token
         self.supervisor: TunnelSupervisor | None = None
+        self.updater: Updater | None = None
         self.term_available = False
         self.token = ""
         self.offset = 0
@@ -3886,7 +4165,8 @@ class TelegramBot:
         views = {"start": self.v_main, "menu": self.v_main, "cihazlar": lambda: self.v_devices(0, True),
                  "aglar": lambda: self.v_networks(0), "wifi": self.v_wifi,
                  "nobetci": self.v_watchdog, "tunel": self.v_tunnel,
-                 "durum": self.v_status, "ayarlar": self.v_settings, "yardim": self.v_help}
+                 "durum": self.v_status, "ayarlar": self.v_settings, "yardim": self.v_help,
+                 "guncelle": self.v_update}
         if cmd in views:
             text, kb = views[cmd]()
             self.send(chat, text, kb)
@@ -4074,6 +4354,23 @@ class TelegramBot:
                 self._export(chat, rest)
                 return
             view = self.v_settings()
+        elif head == "up" and self.updater:
+            up = self.updater
+            if rest == "t":
+                self.store.set_setting("upd_auto", "0" if up.auto else "1")
+                toast = "Otomatik güncelleme " + ("açıldı" if up.auto else "kapatıldı")
+            elif rest == "c":
+                self.answer(cq["id"], "🔄 GitHub denetleniyor…")
+                up.check(auto_apply=False)
+                self.edit(chat, mid, *self.v_update())
+                return
+            elif rest == "a":
+                ok, msg = up.apply()
+                self.answer(cq["id"], ("✅ " if ok else "❌ ") + msg, alert=not ok)
+                if ok:
+                    self.edit(chat, mid, f"⏳ {tg_esc(msg)}. Yeniden başlayınca yeni tünel linki gelecek.", [])
+                    return
+            view = self.v_update()
         elif head == "h":
             view = self.v_help()
         elif head == "wf":
@@ -4504,7 +4801,55 @@ class TelegramBot:
                 [[btn(f"🏠 Adres bulma: {'Açık ✅' if geo else 'Kapalı ⛔'}", "se:geo")],
                  [btn("📄 CSV gönder", "se:csv"), btn("📋 JSON gönder", "se:json")],
                  [btn("🔄 IEEE üretici listesini güncelle", "se:oui")],
+                 [btn("⬆️ LAN Radar güncellemesi", "up")],
                  [btn("❔ Yardım", "h"), btn("🏠 Menü", "m")]])
+
+    def v_update(self):
+        e = tg_esc
+        up = self.updater
+        if not up:
+            return "Güncelleme denetimi kapalı (--no-update).", [[btn("🏠 Menü", "m")]]
+        s = up.status()
+        how = {"apk": "Android uygulaması: yeni APK uygulama açılınca kurulum için sunulur.",
+               "git": "Termux/bilgisayar (git): yeni kod çekilir, test edilir, yeniden başlatılır.",
+               "files": "Termux/bilgisayar: sürüm arşivi indirilir, test edilir, yeniden başlatılır."}[s["mode"]]
+        lines = ["⬆️ <b>LAN Radar güncellemesi</b>", "",
+                 f"Kurulu: <b>v{e(s['current'])}</b> · GitHub'daki son sürüm: <b>{e('v' + s['latest'] if s['latest'] else '—')}</b>",
+                 ("🆕 <b>Yeni sürüm var!</b>" if s["newer"] else ("✅ Güncel." if s["latest"] else "")),
+                 f"Son denetim: {e(ago(s['last_check']))} · otomatik: {'açık' if s['auto'] else 'kapalı'}",
+                 e(how)]
+        if s["error"]:
+            lines.append(f"⚠️ {e(s['error'])}")
+        if s["newer"] and s["notes"]:
+            lines.append("\n<b>Yenilikler:</b>\n" + e(s["notes"][:1200]))
+        kb = [[btn("🔄 Şimdi denetle", "up:c"),
+               btn(f"Otomatik: {'Açık ✅' if s['auto'] else 'Kapalı ⛔'}", "up:t")]]
+        if s["newer"]:
+            if s["mode"] == "apk":
+                for name, url in s["assets"].items():
+                    kb.append([ubtn(f"📦 {name}", url)])
+            else:
+                kb.append([btn(f"⬆️ v{s['latest']} sürümüne güncelle", "up:a")])
+        if s["url"]:
+            kb.append([ubtn("📄 GitHub sürüm sayfası", s["url"])])
+        kb.append([btn("⚙️ Ayarlar", "se"), btn("🏠 Menü", "m")])
+        return "\n".join(x for x in lines if x is not None), kb
+
+    def on_update(self, kind: str, data: dict):
+        """Güncelleyiciden gelen olaylar → kayıtlı sohbete bildirim."""
+        cid = self.store.get_setting("tg_chat_id")
+        if not (self.token and cid):
+            return
+        e = tg_esc
+        if kind == "announce":
+            text, kb = self.v_update()
+            self.send(cid, "🔔 " + text, kb)
+        elif kind == "done":
+            self.send(cid, f"✅ LAN Radar v{e(data['from'])} → <b>v{e(data['to'])}</b> güncellendi; yeniden "
+                           "başlatılıyor. Yeni tünel linki birazdan gelecek.")
+        elif kind == "failed":
+            self.send(cid, f"❌ v{e(data['latest'])} güncellemesi başarısız; eski sürüm çalışmaya devam ediyor.\n"
+                           f"<code>{e(data['error'])}</code>", [[btn("⬆️ Güncelleme", "up")]])
 
 
 COOKIE_NAME = "radar_token"
@@ -4523,6 +4868,7 @@ class RadarHandler(BaseHTTPRequestHandler):
     term_auth: TermAuth | None = None
     term_mgr: TermManager | None = None
     bot: TelegramBot | None = None
+    updater: Updater | None = None
 
     def log_message(self, fmt, *args): pass
 
@@ -4741,6 +5087,8 @@ class RadarHandler(BaseHTTPRequestHandler):
             self._json(200, {"token_set": bool(tok), "token_hint": hint,
                              "chat_id": self.store.get_setting("tg_chat_id"),
                              "bot_status": self.bot.status if self.bot else "kapalı"}); return
+        if path == "/api/update":
+            self._json(200, self.updater.status() if self.updater else {"current": __version__, "disabled": True}); return
         if path == "/api/aps":
             aps = self.store.aps()
             for a in aps:
@@ -4875,6 +5223,21 @@ class RadarHandler(BaseHTTPRequestHandler):
                 set_device_context(lat=loc["lat"], lng=loc["lng"], acc=loc.get("acc"), src="android")
                 self.engine.on_new_location()
             self._json(200, {"ok": True}); return
+        if path == "/api/update":
+            up = self.updater
+            if not up:
+                self._json(400, {"error": "Güncelleme denetimi kapalı (--no-update)"}); return
+            act = s("action", 16)
+            if act == "auto":
+                self.store.set_setting("upd_auto", "1" if body.get("auto") else "0")
+            elif act == "check":
+                up.check(auto_apply=False)
+            elif act == "apply":
+                ok, msg = up.apply()
+                self._json(200 if ok else 409, {"ok": ok, "message": msg, **up.status()}); return
+            else:
+                self._json(400, {"error": "Bilinmeyen işlem"}); return
+            self._json(200, {"ok": True, **up.status()}); return
         if path == "/api/wifiscan":
             # Android uygulaması: çevredeki Wi-Fi ağları (açılış taraması)
             loc = self._loc(body, "android")
@@ -5269,6 +5632,7 @@ def main(argv=None):
                    help="Web terminali şifresi (verilmezse ilk açılışta rastgele üretilip gösterilir)")
     p.add_argument("--no-terminal", action="store_true", help="Web terminalini tamamen kapat")
     p.add_argument("--no-auto-scan", action="store_true", help="Açılışta otomatik ilk taramayı başlatma")
+    p.add_argument("--no-update", action="store_true", help="GitHub'dan güncelleme denetimini kapat")
     p.add_argument("--tunnel", action="store_true", help="(Eski seçenek) Tünel artık her zaman otomatik başlar")
     p.add_argument("--selftest", action="store_true", help="Sistem doğrulama testini çalıştır ve çık")
     args = p.parse_args(argv)
@@ -5341,9 +5705,19 @@ def main(argv=None):
     bot.supervisor = supervisor
     bot.term_available = term_mgr.available
     handler.bot = bot
-    _RUNTIME.update(server=server, supervisor=supervisor, term_mgr=term_mgr, engine=engine, bot=bot)
+    updater = None
+    if not args.no_update:
+        updater = Updater(store, engine)
+        updater.term_mgr = term_mgr
+        updater.notify = bot.on_update
+        bot.updater = updater
+        handler.updater = updater
+    _RUNTIME.update(server=server, supervisor=supervisor, term_mgr=term_mgr, engine=engine, bot=bot,
+                    updater=updater)
     supervisor.start()
     bot.start()
+    if updater:
+        updater.start()
 
     if not args.no_auto_scan:
         try:

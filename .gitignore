@@ -22,3 +22,6 @@ android/app/src/main/jniLibs/
 # Çalışma verileri
 .lanradar/
 *.db
+
+# Sürüm çıktıları (scripts/release.sh)
+dist/

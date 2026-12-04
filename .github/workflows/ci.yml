@@ -24,4 +24,4 @@ jobs:
       - name: Birim testleri
         run: python -m unittest discover -s tests -v
       - name: Kurulum betiği sözdizimi
-        run: bash -n scripts/install-termux.sh && bash -n scripts/github-upload.sh
+        run: bash -n scripts/install-termux.sh && bash -n scripts/github-upload.sh && bash -n scripts/release.sh

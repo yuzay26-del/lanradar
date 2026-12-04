@@ -28,6 +28,13 @@ Hepsi aynı `lanradar.py` dosyasını kullanır ve yalnızca Python'un standart 
   - Termux'ta aynı tarama `termux-wifi-scaninfo` ile her taramada yapılır. Telegram'da: `/wifi`
 - **Uzaktan erişim:** Cloudflare Quick Tunnel her açılışta başlar, düşerse yeniden kurulur ve yeni link Telegram'a gider.
   Linksiz girişte panel anahtarı istenir.
+- **GitHub'dan otomatik güncelleme:** yeni sürümler [Releases](../../releases) sayfasında yayınlanır.
+  - **Termux/bilgisayar:** 6 saatte bir denetlenir. Yeni kod indirilir (git deposuysa `git pull`), sistem testinden geçirilir;
+    test başarısızsa eski sürüme dönülür, geçerse LAN Radar kendini yeniden başlatır.
+    Tarama ya da açık terminal oturumu varken güncelleme ertelenir.
+  - **Android:** uygulama açılınca "İndir ve kur" sorar; doğru APK (arm64/arm32) uygulamanın içinde indirilir ve Android kurulum ekranı açılır.
+    Menüden **Güncellemeleri denetle** ile de tetiklenebilir.
+  - Ayarlardan ya da Telegram'dan (`/guncelle`) kapatılıp açılabilir; `--no-update` tamamen kapatır.
 - **Web terminali:** xterm.js ile; panel anahtarından ayrı bir şifreyle korunur.
 - **Güvenlik:**
   - panel anahtarı (HttpOnly çerez), CSRF ve DNS-rebinding koruması, XSS kaçışlama
@@ -80,6 +87,10 @@ python -m unittest discover -s tests -v      # testler (internet gerektirmez)
 python lanradar.py --selftest
 ```
 APK derlemesi için [android/README.md](android/README.md) dosyasına bakın.
+
+**Yeni sürüm yayınlamak:** `lanradar.py` içindeki `__version__` ve `android/app/build.gradle.kts` içindeki
+`versionName`/`versionCode` yükseltilir, commit edilir, sonra `bash scripts/release.sh`.
+Betik testleri çalıştırır, APK'ları derleyip imzayı doğrular, `vX.Y.Z` etiketini gönderir ve APK'lar ekli GitHub sürümünü oluşturur.
 
 Üçüncü taraf bileşenler: [Leaflet](https://leafletjs.com) 1.9.4 (BSD-2, `lanradar_static/LEAFLET-LICENSE`),
 [xterm.js](https://xtermjs.org) 5.5 (MIT), [cloudflared](https://github.com/cloudflare/cloudflared) (Apache-2.0, Termux paketi).

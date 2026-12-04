@@ -370,6 +370,130 @@ class WifiTests(unittest.TestCase):
         self.assertEqual(self.s.last_wifi_scan()["count"], 1)
 
 
+def fake_release(version, files=None, assets=()):
+    """GitHub 'releases/latest' yanıtı + isteğe bağlı sürüm arşivi (tar.gz) döndüren sahte urlopen."""
+    import io as _io
+    import tarfile as _tar
+    buf = _io.BytesIO()
+    with _tar.open(fileobj=buf, mode="w:gz") as tf:
+        for name, data in (files or {}).items():
+            ti = _tar.TarInfo("yuzay26-del-lanradar-abc123/" + name)
+            ti.size = len(data)
+            tf.addfile(ti, _io.BytesIO(data))
+    rel = {"tag_name": "v" + version, "body": "Yenilikler", "html_url": "https://github.com/x/y/releases/v" + version,
+           "tarball_url": "https://api.github.com/tarball", "published_at": "2026-12-04T00:00:00Z",
+           "assets": [{"name": n, "browser_download_url": "https://github.com/x/y/releases/download/" + n} for n in assets]}
+
+    class Resp(_io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def urlopen(req, timeout=None):
+        url = req.full_url if hasattr(req, "full_url") else req
+        return Resp(buf.getvalue() if "tarball" in url else json.dumps(rel).encode())
+    return urlopen
+
+
+class UpdaterTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = L.Store(Path(self.tmp.name) / "u.db")
+        self.engine = L.RadarEngine(self.store, L.EventBus())
+        self.up = L.Updater(self.store, self.engine)
+        self.events = []
+        self.up.notify = lambda kind, data: self.events.append(kind)
+        self._orig = (L.urllib.request.urlopen, L.APP_DIR, L.restart_self, L.IN_ANDROID_APP)
+        self.restarted = []
+        L.restart_self = lambda: self.restarted.append(1)
+
+    def tearDown(self):
+        L.urllib.request.urlopen, L.APP_DIR, L.restart_self, L.IN_ANDROID_APP = self._orig
+        self.store.db.close()
+        self.tmp.cleanup()
+
+    def test_vtuple(self):
+        self.assertGreater(L.vtuple("3.10.0"), L.vtuple("3.9.9"))
+        self.assertEqual(L.vtuple("v3.4"), (3, 4, 0))
+        self.assertEqual(L.vtuple("3.4.0-beta"), (3, 4, 0))
+
+    def test_check_newer_announces_once(self):
+        L.urllib.request.urlopen = fake_release("99.0.0", assets=["LanRadar-99.0.0-arm64.apk"])
+        s = self.up.check(auto_apply=False)
+        self.assertTrue(s["newer"])
+        self.assertEqual(s["latest"], "99.0.0")
+        self.assertIn("LanRadar-99.0.0-arm64.apk", s["assets"])
+        self.up.check(auto_apply=False)
+        self.assertEqual(self.events, ["announce"], "aynı sürüm bir kez duyurulmalı")
+
+    def test_check_same_version(self):
+        L.urllib.request.urlopen = fake_release(L.__version__)
+        self.assertFalse(self.up.check()["newer"])
+        self.assertEqual(self.events, [])
+
+    def test_apk_mode_never_self_updates(self):
+        L.IN_ANDROID_APP = True
+        L.urllib.request.urlopen = fake_release("99.0.0")
+        self.up.check(auto_apply=True)
+        ok, msg = self.up.apply(force=True)
+        self.assertFalse(ok)
+        self.assertEqual(self.restarted, [])
+
+    def _app_dir(self):
+        d = Path(self.tmp.name) / "app"
+        (d / "lanradar_static").mkdir(parents=True)
+        (d / "lanradar.py").write_text("__version__ = 'eski'\n", encoding="utf-8")
+        (d / "lanradar_static" / "a.js").write_text("eski", encoding="utf-8")
+        L.APP_DIR = d
+        return d
+
+    def test_files_update_applies_and_restarts(self):
+        d = self._app_dir()
+        L.urllib.request.urlopen = fake_release("99.0.0", files={
+            "lanradar.py": b"__version__ = 'yeni'\n", "lanradar_static/a.js": b"yeni",
+            "scripts/install-termux.sh": b"#!/bin/sh\n", "android/zararsiz.txt": b"x"})
+        self.up._selftest = lambda: (True, "")
+        self.up.check()
+        ok, msg = self.up.apply()
+        self.assertTrue(ok, msg)
+        self.assertIn("yeni", (d / "lanradar.py").read_text(encoding="utf-8"))
+        self.assertEqual((d / "lanradar_static" / "a.js").read_text(encoding="utf-8"), "yeni")
+        self.assertFalse((d / "android").exists(), "yalnızca betik, statik dosyalar ve scripts/ güncellenmeli")
+        self.assertEqual(self.restarted, [1])
+        self.assertIn("done", self.events)
+
+    def test_files_update_rolls_back_on_failed_selftest(self):
+        d = self._app_dir()
+        L.urllib.request.urlopen = fake_release("99.0.0", files={"lanradar.py": b"__version__ = 'bozuk'\n",
+                                                                 "lanradar_static/a.js": b"yeni"})
+        self.up._selftest = lambda: (False, "AssertionError")
+        self.up.check()
+        ok, msg = self.up.apply()
+        self.assertFalse(ok)
+        self.assertIn("eski", (d / "lanradar.py").read_text(encoding="utf-8"))
+        self.assertEqual((d / "lanradar_static" / "a.js").read_text(encoding="utf-8"), "eski")
+        self.assertEqual(self.restarted, [])
+        self.assertIn("failed", self.events)
+
+    def test_syntax_error_rejected_before_writing(self):
+        d = self._app_dir()
+        L.urllib.request.urlopen = fake_release("99.0.0", files={"lanradar.py": b"def (:\n"})
+        self.up.check()
+        ok, _ = self.up.apply()
+        self.assertFalse(ok)
+        self.assertIn("eski", (d / "lanradar.py").read_text(encoding="utf-8"))
+
+    def test_postponed_while_scanning(self):
+        L.urllib.request.urlopen = fake_release("99.0.0")
+        self.up.check(auto_apply=False)
+        self.engine.is_scanning = True
+        ok, why = self.up.apply()
+        self.assertFalse(ok)
+        self.assertIn("tarama", why)
+
+
 class HelperTests(unittest.TestCase):
     def test_ssid_cleanup(self):
         self.assertEqual(L.clean_ssid('"Ev"'), "Ev")

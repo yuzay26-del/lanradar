@@ -79,7 +79,22 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             String msg = DeviceContext.openingScan(getApplicationContext(), port, token);
             ui.post(() -> Toast.makeText(this, msg, Toast.LENGTH_LONG).show());
+            // Açılışta GitHub güncellemesi: sunucunun son denetimi kullanılır (o 6 saatte bir denetler)
+            org.json.JSONObject st = AppUpdate.status(port, token, false);
+            if (st != null && st.optDouble("last_check", 0) == 0) st = AppUpdate.status(port, token, true);
+            final org.json.JSONObject fs = st;
+            ui.post(() -> { if (resumed) AppUpdate.offer(this, fs, false); });
         }, "lanradar-open-scan").start();
+    }
+
+    private void checkUpdateNow() {
+        final int port = serverPort();
+        final String token = Prefs.token(this);
+        Toast.makeText(this, "🔄 GitHub denetleniyor…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            org.json.JSONObject st = AppUpdate.status(port, token, true);
+            ui.post(() -> AppUpdate.offer(this, st, true));
+        }, "lanradar-update-check").start();
     }
 
     private void pushContext(long freshWaitMs) {
@@ -390,6 +405,7 @@ public class MainActivity extends Activity {
         menu.add(0, 6, 0, "Uzaktan erişim bilgileri");
         menu.add(0, 1, 0, "Terminal şifresi");
         menu.add(0, 2, 0, "Yeni terminal şifresi oluştur");
+        menu.add(0, 7, 0, "Güncellemeleri denetle (v" + BuildConfig.VERSION_NAME + ")");
         menu.add(0, 3, 0, "Sayfayı yenile");
         menu.add(0, 4, 0, "Servisi yeniden başlat");
         menu.add(0, 5, 0, "Servisi durdur ve çık");
@@ -401,6 +417,9 @@ public class MainActivity extends Activity {
         switch (item.getItemId()) {
             case 6:
                 showRemoteAccess();
+                return true;
+            case 7:
+                checkUpdateNow();
                 return true;
             case 1:
                 showTermPassword(false);

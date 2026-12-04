@@ -18,8 +18,8 @@ android {
         applicationId = "com.lanradar.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 41
-        versionName = "3.3.0"
+        versionCode = 42
+        versionName = "3.4.0"
     }
 
     // Her işlemci mimarisi için ayrı, küçük APK (Chaquopy'nin önerdiği yöntem)
@@ -57,6 +57,10 @@ android {
             useLegacyPackaging = true
             keepDebugSymbols += "**/libcloudflared.so"
         }
+    }
+
+    buildFeatures {
+        buildConfig = true      // AppUpdate: BuildConfig.FLAVOR (arm64/arm32) ve sürüm
     }
 
     compileOptions {
