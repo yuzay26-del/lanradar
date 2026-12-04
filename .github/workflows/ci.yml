@@ -6,8 +6,10 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # ubuntu-24.04'te Python 3.8 yok; kod 3.8 uyumlu kalmalı (kullanıcının bilgisayarı)
+    runs-on: ubuntu-22.04
     strategy:
+      fail-fast: false
       matrix:
         python: ["3.8", "3.11", "3.12"]
     steps:
