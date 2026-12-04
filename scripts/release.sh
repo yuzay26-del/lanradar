@@ -56,9 +56,9 @@ if [ "$BUILD_APK" = 1 ]; then
   [ -f android/app/src/main/jniLibs/arm64-v8a/libcloudflared.so ] || "$PY" android/fetch.py
   GRADLE="${GRADLE:-/c/Android/gradle-8.10.2/bin/gradle.bat}"
   if [[ "$GRADLE" == *.bat ]]; then
-    (cd android && cmd.exe //c "$(cygpath -w "$GRADLE")" assembleRelease --console=plain -q) || die "APK derlenemedi"
+    (cd android && cmd.exe //c "$(cygpath -w "$GRADLE")" assembleRelease --no-daemon --console=plain -q) || die "APK derlenemedi"
   else
-    (cd android && "$GRADLE" assembleRelease --console=plain -q) || die "APK derlenemedi"
+    (cd android && "$GRADLE" assembleRelease --no-daemon --console=plain -q) || die "APK derlenemedi"
   fi
   SIGNER="$(ls -d /c/Android/build-tools/*/apksigner.bat 2>/dev/null | tail -1 || true)"
   for abi in arm64 arm32; do
